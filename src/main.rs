@@ -361,7 +361,9 @@ const PRECOMPRESSED_CONTENT_TYPES: &[&str] = &[
     "application/x-gzip",
     // `.tgz` is mapped here by mime_guess.
     "application/x-compressed",
-    "application/zip",
+    // `application/zip` is omitted on purpose. On-the-fly `?download=zip`
+    // archives use `CompressionMethod::Stored`, so they are still worth
+    // transfer-encoding. Static `.zip` files share that content type.
     "application/x-bzip",
     "application/x-bzip2",
     "application/x-xz",
