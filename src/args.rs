@@ -347,6 +347,9 @@ pub struct CliArgs {
     ///
     /// Only enable this option if you know that your users have slow connections or if you want to
     /// minimize your server's bandwidth usage.
+    ///
+    /// Already-compressed files, such as `.tar.gz`, `.tgz`, and `.xz`, are sent unchanged.
+    /// Generated `.zip` downloads stay eligible for transfer compression.
     #[arg(
         short = 'C',
         long = "compress-response",
