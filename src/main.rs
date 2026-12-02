@@ -7,10 +7,12 @@ use actix_files::NamedFile;
 use actix_web::middleware::from_fn;
 use actix_web::{
     App, HttpRequest, HttpResponse, Responder,
+    body::MessageBody,
     dev::{ServiceRequest, ServiceResponse, fn_service},
     guard,
-    http::{Method, header::ContentType},
-    middleware, web,
+    http::{Method, header, header::ContentType},
+    middleware::{self, Next},
+    web,
 };
 use actix_web_httpauth::middleware::HttpAuthentication;
 use anyhow::Result;
@@ -249,10 +251,15 @@ async fn run(miniserve_config: MiniserveConfig) -> Result<(), StartupError> {
             .app_data(stylesheet.clone())
             .wrap(from_fn(errors::error_page_middleware))
             .wrap(middleware::Logger::default())
+            // Mark already-compressed payloads so Compress leaves them alone, then
+            // drop that marker. Otherwise a `.tar.gz` is wrapped in another
+            // content encoding and clients save different bytes than the file.
+            .wrap(from_fn(preserve_precompressed_payload))
             .wrap(middleware::Condition::new(
                 miniserve_config.compress_response,
                 middleware::Compress::default(),
             ))
+            .wrap(from_fn(strip_identity_content_encoding))
             .route(&inside_config.healthcheck_route, web::get().to(healthcheck))
             .route(&inside_config.api_route, web::post().to(api))
             .route(&inside_config.favicon_route, web::get().to(favicon))
@@ -345,6 +352,74 @@ fn create_tcp_listener(addr: SocketAddr) -> io::Result<TcpListener> {
     socket.bind(&addr.into())?;
     socket.listen(1024 /* Default backlog */)?;
     Ok(TcpListener::from(socket))
+}
+
+/// Content types whose payload is already compressed. Applying `Content-Encoding`
+/// on top of these makes clients decode the transfer and store a different file.
+const PRECOMPRESSED_CONTENT_TYPES: &[&str] = &[
+    "application/gzip",
+    "application/x-gzip",
+    // `.tgz` is mapped here by mime_guess.
+    "application/x-compressed",
+    "application/zip",
+    "application/x-bzip",
+    "application/x-bzip2",
+    "application/x-xz",
+    "application/x-7z-compressed",
+    "application/x-rar-compressed",
+    "application/vnd.rar",
+    "application/zstd",
+    "application/x-zstd",
+    "font/woff",
+    "font/woff2",
+    "application/font-woff",
+    "application/font-woff2",
+];
+
+fn is_precompressed_content_type(content_type: Option<&header::HeaderValue>) -> bool {
+    content_type
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<mime::Mime>().ok())
+        .is_some_and(|mime| PRECOMPRESSED_CONTENT_TYPES.contains(&mime.essence_str()))
+}
+
+/// Tell [`middleware::Compress`] not to encode a response whose body is already
+/// a compressed file. `Compress` skips any response that already has
+/// `Content-Encoding`; `identity` is removed again by
+/// [`strip_identity_content_encoding`] so clients do not see it.
+async fn preserve_precompressed_payload(
+    req: ServiceRequest,
+    next: Next<impl MessageBody + 'static>,
+) -> Result<ServiceResponse<impl MessageBody>, actix_web::Error> {
+    let mut res = next.call(req).await?;
+    if is_precompressed_content_type(res.headers().get(header::CONTENT_TYPE))
+        && !res.headers().contains_key(header::CONTENT_ENCODING)
+    {
+        res.headers_mut().insert(
+            header::CONTENT_ENCODING,
+            header::HeaderValue::from_static("identity"),
+        );
+    }
+    Ok(res)
+}
+
+/// `Content-Encoding: identity` means "not encoded". Leaving it in place makes
+/// some browsers reject the response, and it is only used here as a signal to
+/// [`middleware::Compress`].
+async fn strip_identity_content_encoding(
+    req: ServiceRequest,
+    next: Next<impl MessageBody + 'static>,
+) -> Result<ServiceResponse<impl MessageBody>, actix_web::Error> {
+    let mut res = next.call(req).await?;
+    let is_identity = res
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("identity"));
+    if is_identity {
+        res.headers_mut().remove(header::CONTENT_ENCODING);
+    }
+    Ok(res)
 }
 
 fn configure_header(conf: &MiniserveConfig) -> middleware::DefaultHeaders {
