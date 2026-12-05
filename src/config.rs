@@ -44,6 +44,12 @@ pub struct MiniserveConfig {
     /// IP address(es) on which miniserve will be available
     pub interfaces: Vec<IpAddr>,
 
+    #[cfg(unix)]
+    /// Socket path on which miniserve will be listen requests
+    ///
+    /// The `interfaces` and `port` is ignored and only miniserve listening here
+    pub unix_socket: Option<PathBuf>,
+
     /// Number of server workers
     pub workers: usize,
 
@@ -333,6 +339,8 @@ impl MiniserveConfig {
             temp_upload_directory: args.temp_upload_directory,
             port,
             interfaces,
+            #[cfg(unix)]
+            unix_socket: args.unix_socket,
             workers: args.workers,
             auth,
             path_explicitly_chosen,
