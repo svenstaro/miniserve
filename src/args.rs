@@ -119,6 +119,13 @@ pub struct CliArgs {
     )]
     pub interfaces: Vec<IpAddr>,
 
+    #[cfg(unix)]
+    /// Miniserve listen only through the provided Unix socket path
+    ///
+    /// The network interface will be ignored.
+    #[arg(long, env = "MINISERVE_UNIX_SOCKET")]
+    pub unix_socket: Option<PathBuf>,
+
     /// Number of server workers
     #[arg(long = "workers", default_value = "4", env = "MINISERVE_WORKERS")]
     pub workers: usize,
