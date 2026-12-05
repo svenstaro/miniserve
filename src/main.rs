@@ -1,5 +1,6 @@
 use std::io::{self, IsTerminal, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener};
+use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
@@ -270,55 +271,103 @@ async fn run(miniserve_config: MiniserveConfig) -> Result<(), StartupError> {
             .default_service(web::get().to(error_404))
     });
 
-    let srv = socket_addresses.iter().try_fold(srv, |srv, addr| {
-        let listener = create_tcp_listener(*addr)
-            .map_err(|e| StartupError::IoError(format!("Failed to bind server to {addr}"), e))?;
+    let (srv, usock) = if cfg!(unix) && miniserve_config.unix_socket.is_some() {
+        let socket_path = miniserve_config.unix_socket.as_ref().unwrap();
+        let socket = std::os::unix::net::UnixListener::bind(socket_path).map_err(|e| {
+            StartupError::IoError(
+                format!("Failed to bind server to unix:{}", socket_path.display()),
+                e,
+            )
+        })?;
 
-        #[cfg(feature = "tls")]
-        let srv = match &miniserve_config.tls_rustls_config {
-            Some(tls_config) => srv.listen_rustls_0_23(listener, tls_config.clone()),
-            None => srv.listen(listener),
-        };
+        let take_socket = socket.try_clone().map_err(|e| {
+            StartupError::IoError(
+                format!("Failed to get new fd to unix:{}", socket_path.display()),
+                e,
+            )
+        })?;
 
-        #[cfg(not(feature = "tls"))]
-        let srv = srv.listen(listener);
+        let srv = srv.listen_uds(take_socket);
 
-        srv.map_err(|e| StartupError::IoError(format!("Failed to bind server to {addr}"), e))
-    })?;
+        (
+            srv.map_err(|e| {
+                StartupError::IoError(
+                    format!("Failed to bind server to unix:{}", socket_path.display()),
+                    e,
+                )
+            })?,
+            Some(UnixSocketAux(
+                socket,
+                miniserve_config.unix_socket.clone().unwrap(),
+            )),
+        )
+    } else {
+        let srv = socket_addresses.iter().try_fold(srv, |srv, addr| {
+            let listener = create_tcp_listener(*addr).map_err(|e| {
+                StartupError::IoError(format!("Failed to bind server to {addr}"), e)
+            })?;
+
+            #[cfg(feature = "tls")]
+            let srv = match &miniserve_config.tls_rustls_config {
+                Some(tls_config) => srv.listen_rustls_0_23(listener, tls_config.clone()),
+                None => srv.listen(listener),
+            };
+
+            #[cfg(not(feature = "tls"))]
+            let srv = srv.listen(listener);
+
+            srv.map_err(|e| StartupError::IoError(format!("Failed to bind server to {addr}"), e))
+        })?;
+        (srv, None)
+    };
 
     let srv = srv
         .shutdown_timeout(0)
         .workers(miniserve_config.workers)
         .run();
 
-    if !miniserve_config.quiet {
-        println!("Bound to {}", display_sockets.join(", "));
-        println!("Serving path {}", path_string.yellow().bold());
-        println!(
-            "Available at (non-exhaustive list):\n    {}\n",
-            display_urls
-                .iter()
-                .map(|url| url.green().bold().to_string())
-                .collect::<Vec<_>>()
-                .join("\n    "),
-        );
-    }
+    if cfg!(unix) && usock.is_some() {
+        if !miniserve_config.quiet {
+            println!(
+                "Bound to unix:{}",
+                miniserve_config.unix_socket.as_ref().unwrap().display()
+            );
+            println!("Serving path {}", path_string.yellow().bold());
+        }
 
-    // print QR code to terminal
-    if miniserve_config.show_qrcode && io::stdout().is_terminal() {
-        for url in display_urls
-            .iter()
-            .filter(|url| !url.contains("//127.0.0.1:") && !url.contains("//[::1]:"))
-        {
-            match QRBuilder::new(url.clone()).ecl(consts::QR_EC_LEVEL).build() {
-                Ok(qr) => {
-                    println!("QR code for {}:", url.green().bold());
-                    qr.print();
-                }
-                Err(e) => {
-                    error!("Failed to render QR to terminal: {e:?}");
-                }
-            };
+        if miniserve_config.show_qrcode && io::stdout().is_terminal() {
+            eprintln!("There is no QR code in Unix mode");
+        }
+    } else {
+        if !miniserve_config.quiet {
+            println!("Bound to {}", display_sockets.join(", "));
+            println!("Serving path {}", path_string.yellow().bold());
+            println!(
+                "Available at (non-exhaustive list):\n    {}\n",
+                display_urls
+                    .iter()
+                    .map(|url| url.green().bold().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n    "),
+            );
+        }
+
+        // print QR code to terminal
+        if miniserve_config.show_qrcode && io::stdout().is_terminal() {
+            for url in display_urls
+                .iter()
+                .filter(|url| !url.contains("//127.0.0.1:") && !url.contains("//[::1]:"))
+            {
+                match QRBuilder::new(url.clone()).ecl(consts::QR_EC_LEVEL).build() {
+                    Ok(qr) => {
+                        println!("QR code for {}:", url.green().bold());
+                        qr.print();
+                    }
+                    Err(e) => {
+                        error!("Failed to render QR to terminal: {e:?}");
+                    }
+                };
+            }
         }
     }
 
@@ -542,4 +591,17 @@ async fn css(stylesheet: web::Data<String>) -> impl Responder {
     HttpResponse::Ok()
         .insert_header(ContentType(mime::TEXT_CSS))
         .body(stylesheet.to_string())
+}
+
+#[cfg(unix)]
+pub struct UnixSocketAux(pub std::os::unix::net::UnixListener, pub PathBuf);
+impl Drop for UnixSocketAux {
+    fn drop(&mut self) {
+        use std::os::unix::fs::FileTypeExt;
+        if let Ok(meta) = self.1.metadata() {
+            if meta.file_type().is_socket() {
+                let _ = std::fs::remove_file(&self.1);
+            }
+        }
+    }
 }
