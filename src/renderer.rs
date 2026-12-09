@@ -58,6 +58,7 @@ pub fn page(
             .allowed_upload_dir
             .iter()
             .any(|x| encoded_dir.starts_with(&format!("/{x}")));
+    let show_file_upload = conf.file_upload && upload_allowed;
     let rm_allowed = conf.allowed_rm_dir.is_empty()
         || conf
             .allowed_rm_dir
@@ -73,12 +74,12 @@ pub fn page(
     html! {
         (DOCTYPE)
         html {
-            (page_header(&title_path, conf.file_upload, conf.web_upload_concurrency, &conf.api_route, &conf.favicon_route, &conf.css_route))
+            (page_header(&title_path, show_file_upload, conf.web_upload_concurrency, &conf.api_route, &conf.favicon_route, &conf.css_route))
 
             body #drop-container
             {
                 div.toolbar_box_group {
-                    @if conf.file_upload {
+                    @if show_file_upload {
                         div.drag-form {
                             div.form_title {
                                 h1 { "Drop your file here to upload it" }
@@ -135,7 +136,7 @@ pub fn page(
                         }
 
                         div.tool_row.upload_tools {
-                            @if conf.file_upload && upload_allowed {
+                            @if show_file_upload {
                                 form.tool id="file_submit" data-tool="upload" action=(upload_action) method="POST" enctype="multipart/form-data" {
                                     p { "Select a file to upload or drag it anywhere into the window" }
                                     div {
