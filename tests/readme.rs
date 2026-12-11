@@ -109,6 +109,32 @@ fn show_root_readme_contents(
     Ok(())
 }
 
+#[rstest]
+#[case("README.md")]
+#[case("README.txt")]
+fn non_utf8_readme_does_not_break_directory_listing(
+    #[with(&["--readme"])] server: TestServer,
+    reqwest_client: Client,
+    #[case] readme_name: &str,
+) -> Result<(), Error> {
+    std::fs::write(server.path().join(readme_name), b"caf\xe9")?;
+    let body = reqwest_client
+        .get(server.url())
+        .send()?
+        .error_for_status()?;
+    let parsed = Document::from_read(body)?;
+
+    assert!(
+        parsed
+            .find(|node: &Node| node.text() == readme_name)
+            .next()
+            .is_some()
+    );
+    assert!(parsed.find(Attr("id", "readme")).next().is_none());
+
+    Ok(())
+}
+
 /// Show readme contents when told to if there is a readme file in any of the directories
 #[rstest]
 #[case("Readme.md")]
