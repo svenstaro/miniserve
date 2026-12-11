@@ -329,23 +329,27 @@ pub fn directory_listing(
                         None => file_url,
                     };
                     if conf.readme && readme_rx.is_match(&file_name.to_lowercase()) {
-                        let ext = file_name.split('.').next_back().unwrap().to_lowercase();
-                        readme = Some((
-                            file_name.to_string(),
-                            if ext == "md" {
-                                let mut options = ComrakOptions::default();
+                        match std::fs::read_to_string(entry.path()) {
+                            Ok(contents) => {
+                                let ext = file_name.split('.').next_back().unwrap().to_lowercase();
+                                let contents = if ext == "md" {
+                                    let mut options = ComrakOptions::default();
 
-                                // Enable some GFM extensions
-                                options.extension.strikethrough = true;
-                                options.extension.table = true;
-                                options.extension.autolink = true;
-                                options.extension.tasklist = true;
+                                    // Enable some GFM extensions
+                                    options.extension.strikethrough = true;
+                                    options.extension.table = true;
+                                    options.extension.autolink = true;
+                                    options.extension.tasklist = true;
 
-                                markdown_to_html(&std::fs::read_to_string(entry.path())?, &options)
-                            } else {
-                                format!("<pre>{}</pre>", std::fs::read_to_string(entry.path())?)
-                            },
-                        ));
+                                    markdown_to_html(&contents, &options)
+                                } else {
+                                    format!("<pre>{contents}</pre>")
+                                };
+                                readme = Some((file_name.clone(), contents));
+                            }
+                            Err(err) if err.kind() == io::ErrorKind::InvalidData => {}
+                            Err(err) => return Err(err),
+                        }
                     }
                     if !matches_search(&file_name) {
                         continue;
