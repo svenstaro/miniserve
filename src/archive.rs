@@ -231,9 +231,14 @@ fn append_dir_all_skipping_broken_symlinks<W: Write>(
                     "Leaving broken symlink '{}' out of the archive",
                     path.display()
                 );
-            } else if path.is_dir() {
+                continue;
+            }
+
+            // Follows symlinks, and fails on a target that cannot be read instead of skipping it
+            let target_type = std::fs::metadata(&path)?.file_type();
+            if target_type.is_dir() {
                 stack.push((name, path));
-            } else if path.is_file() {
+            } else if target_type.is_file() {
                 tar_builder.append_path_with_name(&path, &name)?;
             } else {
                 warn!(
