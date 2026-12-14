@@ -1,8 +1,9 @@
 use std::fs::File;
-use std::io::{Cursor, Read, Write};
+use std::io::{self, Cursor, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use libflate::gzip::Encoder;
+use log::warn;
 use serde::Deserialize;
 use strum::{Display, EnumIter, EnumString};
 use tar::Builder;
@@ -150,22 +151,71 @@ where
     tar_builder.follow_symlinks(!skip_symlinks);
 
     // Recursively adds the content of src_dir into the archive stream
-    tar_builder
-        .append_dir_all(inner_folder, src_dir)
-        .map_err(|e| {
-            RuntimeError::IoError(
-                format!(
-                    "Failed to append the content of '{}' to the TAR archive",
-                    src_dir.to_str().unwrap_or("file")
-                ),
-                e,
-            )
-        })?;
+    append_dir_all(
+        &mut tar_builder,
+        Path::new(&inner_folder),
+        src_dir,
+        !skip_symlinks,
+    )
+    .map_err(|e| {
+        RuntimeError::IoError(
+            format!(
+                "Failed to append the content of '{}' to the TAR archive",
+                src_dir.to_str().unwrap_or("file")
+            ),
+            e,
+        )
+    })?;
 
     // Finish the archive
     tar_builder.into_inner().map_err(|e| {
         RuntimeError::IoError("Failed to finish writing the TAR archive".to_string(), e)
     })?;
+
+    Ok(())
+}
+
+/// Whether `path` is a symlink whose target does not exist or cannot be resolved (e.g. a loop).
+///
+/// Targets that exist but cannot be read are not broken symlinks, those are real errors.
+fn is_broken_symlink(path: &Path) -> bool {
+    matches!(std::fs::metadata(path), Err(e) if e.kind() != ErrorKind::PermissionDenied)
+        && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Recursively adds `src_dir` to the archive as `dest_dir`.
+///
+/// This works like [`Builder::append_dir_all`], except that broken symlinks are left out of the
+/// archive instead of failing the whole operation half way through.
+fn append_dir_all<W: Write>(
+    tar_builder: &mut Builder<W>,
+    dest_dir: &Path,
+    src_dir: &Path,
+    follow_symlinks: bool,
+) -> io::Result<()> {
+    tar_builder.append_dir(dest_dir, src_dir)?;
+
+    for entry in std::fs::read_dir(src_dir)? {
+        let entry = entry?;
+        let src = entry.path();
+        let dest = dest_dir.join(entry.file_name());
+        let is_symlink = entry.file_type()?.is_symlink();
+
+        if is_symlink && follow_symlinks && is_broken_symlink(&src) {
+            warn!(
+                "Leaving broken symlink '{}' out of the archive",
+                src.display()
+            );
+            continue;
+        }
+
+        // symlinks to directories are only descended into when symlinks are followed
+        if src.is_dir() && (follow_symlinks || !is_symlink) {
+            append_dir_all(tar_builder, &dest, &src, follow_symlinks)?;
+        } else {
+            tar_builder.append_path_with_name(&src, &dest)?;
+        }
+    }
 
     Ok(())
 }
@@ -234,6 +284,13 @@ where
                     )
                 })?
                 .path();
+            if is_broken_symlink(&entry_path) {
+                warn!(
+                    "Leaving broken symlink '{}' out of the archive",
+                    entry_path.display()
+                );
+                continue;
+            }
             let entry_metadata = std::fs::metadata(entry_path.clone()).map_err(|e| {
                 RuntimeError::IoError(
                     format!(
