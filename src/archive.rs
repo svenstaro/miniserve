@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::fs::{File, FileType};
 use std::io::{self, Cursor, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -150,14 +150,14 @@ where
 
     tar_builder.follow_symlinks(!skip_symlinks);
 
-    // Recursively adds the content of src_dir into the archive stream
-    append_dir_all(
-        &mut tar_builder,
-        Path::new(&inner_folder),
-        src_dir,
-        !skip_symlinks,
-    )
-    .map_err(|e| {
+    // Recursively adds the content of src_dir into the archive stream. Broken symlinks would make
+    // `append_dir_all` give up half way through, so those need the slower walk that skips them.
+    let appended = if skip_symlinks || !contains_broken_symlink(src_dir).unwrap_or(false) {
+        tar_builder.append_dir_all(inner_folder, src_dir)
+    } else {
+        append_dir_all_skipping_broken_symlinks(&mut tar_builder, Path::new(&inner_folder), src_dir)
+    };
+    appended.map_err(|e| {
         RuntimeError::IoError(
             format!(
                 "Failed to append the content of '{}' to the TAR archive",
@@ -183,37 +183,64 @@ fn is_broken_symlink(path: &Path) -> bool {
         && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
-/// Recursively adds `src_dir` to the archive as `dest_dir`.
+/// Lists the entries of `dir`. The directory is closed again before this returns.
+fn list_dir(dir: &Path) -> io::Result<Vec<(PathBuf, FileType)>> {
+    std::fs::read_dir(dir)?
+        .map(|entry| {
+            let entry = entry?;
+            Ok((entry.path(), entry.file_type()?))
+        })
+        .collect()
+}
+
+/// Whether there is a broken symlink anywhere in `dir`, looking through symlinks to directories.
+fn contains_broken_symlink(dir: &Path) -> io::Result<bool> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for (path, file_type) in list_dir(&dir)? {
+            if file_type.is_symlink() && is_broken_symlink(&path) {
+                return Ok(true);
+            }
+            if path.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+
+    Ok(false)
+}
+
+/// Recursively adds `src_dir` to the archive as `dest_dir`, following symlinks.
 ///
-/// This works like [`Builder::append_dir_all`], except that broken symlinks are left out of the
-/// archive instead of failing the whole operation half way through.
-fn append_dir_all<W: Write>(
+/// This works like [`Builder::append_dir_all`], except that broken symlinks and special files
+/// are left out of the archive instead of failing the whole operation half way through.
+fn append_dir_all_skipping_broken_symlinks<W: Write>(
     tar_builder: &mut Builder<W>,
     dest_dir: &Path,
     src_dir: &Path,
-    follow_symlinks: bool,
 ) -> io::Result<()> {
-    tar_builder.append_dir(dest_dir, src_dir)?;
+    let mut stack = vec![(dest_dir.to_path_buf(), src_dir.to_path_buf())];
+    while let Some((dest, src)) = stack.pop() {
+        tar_builder.append_dir(&dest, &src)?;
 
-    for entry in std::fs::read_dir(src_dir)? {
-        let entry = entry?;
-        let src = entry.path();
-        let dest = dest_dir.join(entry.file_name());
-        let is_symlink = entry.file_type()?.is_symlink();
+        for (path, file_type) in list_dir(&src)? {
+            let name = dest.join(path.file_name().unwrap_or_default());
 
-        if is_symlink && follow_symlinks && is_broken_symlink(&src) {
-            warn!(
-                "Leaving broken symlink '{}' out of the archive",
-                src.display()
-            );
-            continue;
-        }
-
-        // symlinks to directories are only descended into when symlinks are followed
-        if src.is_dir() && (follow_symlinks || !is_symlink) {
-            append_dir_all(tar_builder, &dest, &src, follow_symlinks)?;
-        } else {
-            tar_builder.append_path_with_name(&src, &dest)?;
+            if file_type.is_symlink() && is_broken_symlink(&path) {
+                warn!(
+                    "Leaving broken symlink '{}' out of the archive",
+                    path.display()
+                );
+            } else if path.is_dir() {
+                stack.push((name, path));
+            } else if path.is_file() {
+                tar_builder.append_path_with_name(&path, &name)?;
+            } else {
+                warn!(
+                    "Leaving special file '{}' out of the archive",
+                    path.display()
+                );
+            }
         }
     }
 
