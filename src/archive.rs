@@ -1,8 +1,9 @@
-use std::fs::File;
-use std::io::{Cursor, Read, Write};
+use std::fs::{File, FileType};
+use std::io::{self, Cursor, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use libflate::gzip::Encoder;
+use log::warn;
 use serde::Deserialize;
 use strum::{Display, EnumIter, EnumString};
 use tar::Builder;
@@ -149,23 +150,104 @@ where
 
     tar_builder.follow_symlinks(!skip_symlinks);
 
-    // Recursively adds the content of src_dir into the archive stream
-    tar_builder
-        .append_dir_all(inner_folder, src_dir)
-        .map_err(|e| {
-            RuntimeError::IoError(
-                format!(
-                    "Failed to append the content of '{}' to the TAR archive",
-                    src_dir.to_str().unwrap_or("file")
-                ),
-                e,
-            )
-        })?;
+    // Recursively adds the content of src_dir into the archive stream. Broken symlinks would make
+    // `append_dir_all` give up half way through, so those need the slower walk that skips them.
+    let appended = if skip_symlinks || !contains_broken_symlink(src_dir).unwrap_or(false) {
+        tar_builder.append_dir_all(inner_folder, src_dir)
+    } else {
+        append_dir_all_skipping_broken_symlinks(&mut tar_builder, Path::new(&inner_folder), src_dir)
+    };
+    appended.map_err(|e| {
+        RuntimeError::IoError(
+            format!(
+                "Failed to append the content of '{}' to the TAR archive",
+                src_dir.to_str().unwrap_or("file")
+            ),
+            e,
+        )
+    })?;
 
     // Finish the archive
     tar_builder.into_inner().map_err(|e| {
         RuntimeError::IoError("Failed to finish writing the TAR archive".to_string(), e)
     })?;
+
+    Ok(())
+}
+
+/// Whether `path` is a symlink whose target does not exist or cannot be resolved (e.g. a loop).
+///
+/// Targets that exist but cannot be read are not broken symlinks, those are real errors.
+fn is_broken_symlink(path: &Path) -> bool {
+    matches!(std::fs::metadata(path), Err(e) if e.kind() != ErrorKind::PermissionDenied)
+        && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Lists the entries of `dir`. The directory is closed again before this returns.
+fn list_dir(dir: &Path) -> io::Result<Vec<(PathBuf, FileType)>> {
+    std::fs::read_dir(dir)?
+        .map(|entry| {
+            let entry = entry?;
+            Ok((entry.path(), entry.file_type()?))
+        })
+        .collect()
+}
+
+/// Whether there is a broken symlink anywhere in `dir`, looking through symlinks to directories.
+fn contains_broken_symlink(dir: &Path) -> io::Result<bool> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for (path, file_type) in list_dir(&dir)? {
+            if file_type.is_symlink() && is_broken_symlink(&path) {
+                return Ok(true);
+            }
+            if path.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+
+    Ok(false)
+}
+
+/// Recursively adds `src_dir` to the archive as `dest_dir`, following symlinks.
+///
+/// This works like [`Builder::append_dir_all`], except that broken symlinks and special files
+/// are left out of the archive instead of failing the whole operation half way through.
+fn append_dir_all_skipping_broken_symlinks<W: Write>(
+    tar_builder: &mut Builder<W>,
+    dest_dir: &Path,
+    src_dir: &Path,
+) -> io::Result<()> {
+    let mut stack = vec![(dest_dir.to_path_buf(), src_dir.to_path_buf())];
+    while let Some((dest, src)) = stack.pop() {
+        tar_builder.append_dir(&dest, &src)?;
+
+        for (path, file_type) in list_dir(&src)? {
+            let name = dest.join(path.file_name().unwrap_or_default());
+
+            if file_type.is_symlink() && is_broken_symlink(&path) {
+                warn!(
+                    "Leaving broken symlink '{}' out of the archive",
+                    path.display()
+                );
+                continue;
+            }
+
+            // Follows symlinks, and fails on a target that cannot be read instead of skipping it
+            let target_type = std::fs::metadata(&path)?.file_type();
+            if target_type.is_dir() {
+                stack.push((name, path));
+            } else if target_type.is_file() {
+                tar_builder.append_path_with_name(&path, &name)?;
+            } else {
+                warn!(
+                    "Leaving special file '{}' out of the archive",
+                    path.display()
+                );
+            }
+        }
+    }
 
     Ok(())
 }
@@ -234,6 +316,13 @@ where
                     )
                 })?
                 .path();
+            if is_broken_symlink(&entry_path) {
+                warn!(
+                    "Leaving broken symlink '{}' out of the archive",
+                    entry_path.display()
+                );
+                continue;
+            }
             let entry_metadata = std::fs::metadata(entry_path.clone()).map_err(|e| {
                 RuntimeError::IoError(
                     format!(
