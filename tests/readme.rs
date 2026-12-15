@@ -109,6 +109,37 @@ fn show_root_readme_contents(
     Ok(())
 }
 
+#[rstest]
+fn plaintext_readme_is_html_escaped(
+    #[with(&["--readme"])] server: TestServer,
+    reqwest_client: Client,
+) -> Result<(), Error> {
+    let markup = "</pre><script>alert('Oh no!')</script><pre>";
+    let readme_path = server.path().join("README.txt");
+    File::create(&readme_path)
+        .unwrap()
+        .write_all(markup.as_bytes())
+        .unwrap();
+    let body = reqwest_client
+        .get(server.url())
+        .send()?
+        .error_for_status()?
+        .text()?;
+    assert!(
+        !body.contains("<script>alert('Oh no!')</script>"),
+        "plaintext readme markup was rendered as HTML"
+    );
+    let parsed = Document::from_read(body.as_bytes())?;
+    let contents = parsed
+        .find(Attr("id", "readme-contents"))
+        .next()
+        .expect("readme contents missing")
+        .text();
+    assert_eq!(contents, markup);
+    remove_file(readme_path).unwrap();
+    Ok(())
+}
+
 /// Show readme contents when told to if there is a readme file in any of the directories
 #[rstest]
 #[case("Readme.md")]
