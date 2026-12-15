@@ -34,7 +34,7 @@ clap_mangen = "0.3"
 colored = "3"
 comrak = { version = "1.2.0", default-features = false }
 dav-server = { version = "0.11", features = ["actix-compat"] }
-fast_qr = { version = "0.14", features = ["svg"] }
+fast_qr = { version = "0.15", features = ["svg"] }
 futures = "0.3"
 hex = "0.4"
 httparse = "1"
