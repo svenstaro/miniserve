@@ -12,7 +12,7 @@ use actix_web::{
     http::{Method, header::ContentType},
     middleware, web,
 };
-use actix_web_httpauth::middleware::HttpAuthentication;
+use actix_web_httpauth::{extractors::basic::BasicAuth, middleware::HttpAuthentication};
 use anyhow::Result;
 use bytesize::ByteSize;
 use clap::{CommandFactory, Parser, crate_version};
@@ -261,8 +261,11 @@ async fn run(miniserve_config: MiniserveConfig) -> Result<(), StartupError> {
                 web::scope(&inside_config.route_prefix)
                     .wrap(middleware::Condition::new(
                         !inside_config.auth.is_empty(),
-                        actix_web::middleware::Compat::new(HttpAuthentication::basic(
-                            auth::handle_auth,
+                        actix_web::middleware::Compat::new(HttpAuthentication::<
+                            Option<BasicAuth>,
+                            _,
+                        >::with_fn(
+                            auth::handle_auth
                         )),
                     ))
                     .configure(|c| configure_app(c, &inside_config)),
@@ -472,6 +475,14 @@ fn configure_app(app: &mut web::ServiceConfig, conf: &MiniserveConfig) {
                 .to(dav_handler),
         );
     }
+
+    if !conf.webdav_enabled {
+        app.service(
+            web::resource("/{tail}*")
+                .guard(guard::Options())
+                .to(options),
+        );
+    }
 }
 
 async fn dav_handler(req: DavRequest, davhandler: web::Data<DavHandler>) -> DavResponse {
@@ -484,6 +495,10 @@ async fn error_404(req: HttpRequest) -> Result<HttpResponse, RuntimeError> {
 
 async fn healthcheck() -> impl Responder {
     HttpResponse::Ok().body("OK")
+}
+
+async fn options() -> impl Responder {
+    HttpResponse::NoContent().finish()
 }
 
 #[derive(Deserialize, Debug)]
