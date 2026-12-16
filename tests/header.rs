@@ -21,3 +21,16 @@ fn custom_header_set(#[case] headers: Vec<String>, reqwest_client: Client) -> Re
 
     Ok(())
 }
+
+#[rstest]
+fn identity_content_encoding_is_removed(reqwest_client: Client) -> Result<(), Error> {
+    let server = server(["--header", "Content-Encoding: identity"]);
+    let resp = reqwest_client.get(server.url()).send()?;
+
+    assert!(
+        resp.headers().get("content-encoding").is_none(),
+        "identity Content-Encoding should not be sent: {:?}",
+        resp.headers()
+    );
+    Ok(())
+}

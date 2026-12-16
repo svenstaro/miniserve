@@ -7,9 +7,13 @@ use actix_files::NamedFile;
 use actix_web::middleware::from_fn;
 use actix_web::{
     App, HttpRequest, HttpResponse, Responder,
+    body::MessageBody,
     dev::{ServiceRequest, ServiceResponse, fn_service},
     guard,
-    http::{Method, header::ContentType},
+    http::{
+        Method,
+        header::{CONTENT_ENCODING, ContentType},
+    },
     middleware, web,
 };
 use actix_web_httpauth::middleware::HttpAuthentication;
@@ -253,6 +257,7 @@ async fn run(miniserve_config: MiniserveConfig) -> Result<(), StartupError> {
                 miniserve_config.compress_response,
                 middleware::Compress::default(),
             ))
+            .wrap(from_fn(strip_identity_content_encoding))
             .route(&inside_config.healthcheck_route, web::get().to(healthcheck))
             .route(&inside_config.api_route, web::post().to(api))
             .route(&inside_config.favicon_route, web::get().to(favicon))
@@ -352,6 +357,26 @@ fn configure_header(conf: &MiniserveConfig) -> middleware::DefaultHeaders {
         middleware::DefaultHeaders::new(),
         |headers, (header_name, header_value)| headers.add((header_name, header_value)),
     )
+}
+
+/// `Content-Encoding: identity` is a no-op encoding that some browsers
+/// (notably Firefox) reject with NS_ERROR_INVALID_CONTENT_ENCODING. actix-http
+/// can emit it when compression skips a response; strip it from the final
+/// response headers.
+async fn strip_identity_content_encoding(
+    req: ServiceRequest,
+    next: middleware::Next<impl MessageBody>,
+) -> Result<ServiceResponse<impl MessageBody>, actix_web::Error> {
+    let mut res = next.call(req).await?;
+    if res
+        .headers()
+        .get(CONTENT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("identity"))
+    {
+        res.headers_mut().remove(CONTENT_ENCODING);
+    }
+    Ok(res)
 }
 
 /// Configures the Actix application
