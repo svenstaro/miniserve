@@ -1,4 +1,4 @@
-use actix_web::{HttpMessage, dev::ServiceRequest, web};
+use actix_web::{HttpMessage, dev::ServiceRequest, http::Method, web};
 use actix_web_httpauth::extractors::basic::BasicAuth;
 use sha2::{Digest, Sha256, Sha512};
 
@@ -75,8 +75,16 @@ pub struct CurrentUser {
 
 pub async fn handle_auth(
     req: ServiceRequest,
-    cred: BasicAuth,
+    cred: Option<BasicAuth>,
 ) -> actix_web::Result<ServiceRequest, (actix_web::Error, ServiceRequest)> {
+    if req.method() == Method::OPTIONS {
+        return Ok(req);
+    }
+
+    let Some(cred) = cred else {
+        return Err((RuntimeError::InvalidHttpCredentials.into(), req));
+    };
+
     let required_auth = &req
         .app_data::<web::Data<crate::MiniserveConfig>>()
         .unwrap()
