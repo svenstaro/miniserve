@@ -6,11 +6,39 @@ use reqwest::blocking::{Client, multipart};
 use reqwest::header::HeaderMap;
 use rstest::rstest;
 use select::document::Document;
-use select::predicate::{Attr, Text};
+use select::predicate::{Attr, Name, Text};
 
 mod fixtures;
 
 use crate::fixtures::{Error, TestServer, reqwest_client, server, tmpdir};
+
+#[rstest]
+fn uploader_script_is_only_present_with_the_upload_form(
+    #[with(&["-u", "uploads"])] server: TestServer,
+    reqwest_client: Client,
+) -> Result<(), Error> {
+    create_dir_all(server.path().join("uploads"))?;
+
+    for (path, upload_enabled) in [("", false), ("uploads/", true)] {
+        let response = reqwest_client
+            .get(server.url().join(path)?)
+            .send()?
+            .error_for_status()?;
+        let page = Document::from_read(response)?;
+        assert_eq!(
+            page.find(Attr("id", "file_submit")).next().is_some(),
+            upload_enabled,
+            "upload form on /{path}"
+        );
+        assert_eq!(
+            page.find(Name("script"))
+                .any(|script| script.text().contains("const CONCURRENCY =")),
+            upload_enabled,
+            "uploader script on /{path}"
+        );
+    }
+    Ok(())
+}
 
 // Generate the hashes using the following
 // ```bash
