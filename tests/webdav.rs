@@ -55,6 +55,23 @@ fn webdav_advertised_in_options(
     Ok(())
 }
 
+#[rstest]
+fn webdav_advertised_in_options_with_auth(
+    #[with(&["--enable-webdav", "--auth", "testuser:testpassword"])] server: TestServer,
+    reqwest_client: Client,
+) -> Result<(), Error> {
+    let response = reqwest_client
+        .request(Method::OPTIONS, server.url())
+        .send()?
+        .error_for_status()?;
+
+    let headers = response.headers();
+    assert!(headers.get("allow").is_some());
+    assert!(headers.get("dav").is_some());
+
+    Ok(())
+}
+
 fn list_webdav(url: url::Url, path: &str) -> Result<Vec<ListEntity>, reqwest_dav::Error> {
     // Make sure that tests using this can run in isolation. For this, we need to make sure
     // that the crypto provider for rustls is initialized.

@@ -1,5 +1,5 @@
 use pretty_assertions::assert_eq;
-use reqwest::{StatusCode, blocking::Client};
+use reqwest::{Method, StatusCode, blocking::Client};
 use rstest::rstest;
 use select::{document::Document, predicate::Text};
 
@@ -39,6 +39,47 @@ fn auth_accepts(
     for &file in FILES {
         assert!(parsed.find(Text).any(|x| x.text() == file));
     }
+
+    Ok(())
+}
+
+#[rstest]
+#[case("testuser:testpassword")]
+#[case("testuser:sha256:9f735e0df9a1ddc702bf0a1a7b83033f9f7153a00c29de82cedadc9957289b05")]
+fn auth_options_preflight_does_not_require_credentials(
+    #[case] auth_arg: &str,
+    reqwest_client: Client,
+) -> Result<(), Error> {
+    let server = server([
+        "--auth",
+        auth_arg,
+        "--header",
+        "Access-Control-Allow-Origin: *",
+        "--header",
+        "Access-Control-Allow-Methods: GET, OPTIONS",
+        "--header",
+        "Access-Control-Allow-Headers: Authorization",
+    ]);
+
+    let response = reqwest_client
+        .request(Method::OPTIONS, server.url())
+        .send()?;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        response
+            .headers()
+            .get("access-control-allow-origin")
+            .unwrap(),
+        "*"
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get("access-control-allow-methods")
+            .unwrap(),
+        "GET, OPTIONS"
+    );
 
     Ok(())
 }
