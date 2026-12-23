@@ -6,7 +6,10 @@ use assert_cmd::cargo;
 use assert_fs::TempDir;
 use reqwest::blocking::Client;
 use rstest::rstest;
-use select::{document::Document, predicate::Attr};
+use select::{
+    document::Document,
+    predicate::{Attr, Name},
+};
 
 mod fixtures;
 
@@ -41,6 +44,10 @@ fn webpage_shows_qrcode_when_enabled(
         .find(Attr("id", "qrcode"))
         .next()
         .ok_or("QR container not found")?;
+    let _qr_svg = qr_container
+        .find(Name("svg"))
+        .next()
+        .ok_or("QR code SVG missing")?;
     let tooltip = qr_container
         .attr("title")
         .ok_or("QR container has no title")?;
