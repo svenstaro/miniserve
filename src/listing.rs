@@ -9,6 +9,7 @@ use actix_web::{
 use bytesize::ByteSize;
 use clap::ValueEnum;
 use comrak::{Options as ComrakOptions, markdown_to_html};
+use maud::html;
 use percent_encoding::{percent_decode_str, utf8_percent_encode};
 use regex::Regex;
 use serde::Deserialize;
@@ -343,7 +344,8 @@ pub fn directory_listing(
 
                                 markdown_to_html(&std::fs::read_to_string(entry.path())?, &options)
                             } else {
-                                format!("<pre>{}</pre>", std::fs::read_to_string(entry.path())?)
+                                let contents = std::fs::read_to_string(entry.path())?;
+                                html! { pre { (contents) } }.into_string()
                             },
                         ));
                     }
