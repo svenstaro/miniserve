@@ -6,7 +6,7 @@ use reqwest::blocking::{Client, multipart};
 use reqwest::header::HeaderMap;
 use rstest::rstest;
 use select::document::Document;
-use select::predicate::{Attr, Text};
+use select::predicate::{Attr, Name, Text};
 
 mod fixtures;
 
@@ -187,6 +187,28 @@ fn uploading_files_with_invalid_sha_func_is_prevented(
     let parsed = Document::from_read(body)?;
     assert!(!parsed.find(Text).any(|x| x.text() == test_file_name));
 
+    Ok(())
+}
+
+#[rstest]
+fn upload_scripts_only_run_where_the_form_is_present(
+    #[with(&["-u", "someDir"])] server: TestServer,
+    reqwest_client: Client,
+) -> Result<(), Error> {
+    for (directory, should_allow_upload) in [("/", false), ("/someDir/", true)] {
+        let body = reqwest_client
+            .get(server.url().join(directory)?)
+            .send()?
+            .error_for_status()?;
+        let parsed = Document::from_read(body)?;
+        let upload_form_exists = parsed.find(Attr("id", "file_submit")).next().is_some();
+        let upload_script_exists = parsed
+            .find(Name("script"))
+            .any(|script| script.text().contains("#file_submit"));
+
+        assert_eq!(upload_form_exists, should_allow_upload, "{directory}");
+        assert_eq!(upload_script_exists, should_allow_upload, "{directory}");
+    }
     Ok(())
 }
 
