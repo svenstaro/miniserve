@@ -1,3 +1,4 @@
+use assert_fs::fixture::TempDir;
 use reqwest::blocking::{Client, multipart};
 use rstest::rstest;
 use select::{
@@ -100,6 +101,29 @@ fn creating_directories_is_prevented(
             .all(|x| x.text() != test_directory_name.to_owned() + "/")
     );
 
+    Ok(())
+}
+
+#[rstest]
+fn creating_directories_outside_served_root_is_prevented(
+    #[with(&["--upload-files", "--mkdir"])] server: TestServer,
+    reqwest_client: Client,
+) -> Result<(), Error> {
+    let tempdir = TempDir::new()?;
+    let outside = tempdir.path().join("outside");
+    assert!(!outside.exists());
+
+    let form = multipart::Form::new().part(
+        "mkdir",
+        multipart::Part::text(outside.to_string_lossy().into_owned()),
+    );
+    let response = reqwest_client
+        .post(server.url().join("/upload?path=/")?)
+        .multipart(form)
+        .send()?;
+
+    assert!(response.status().is_client_error());
+    assert!(!outside.exists());
     Ok(())
 }
 

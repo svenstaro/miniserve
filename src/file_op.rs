@@ -339,12 +339,8 @@ async fn handle_multipart(
             ));
         }
 
-        let mut user_given_path = PathBuf::new();
-        let mut absolute_path = path.clone();
-
         // Get the path the user gave
-        let mkdir_path_bytes = field.try_next().await;
-        match mkdir_path_bytes {
+        let user_given_path = match field.try_next().await {
             Ok(Some(mkdir_path_bytes)) => {
                 let mkdir_path = std::str::from_utf8(&mkdir_path_bytes).map_err(|e| {
                     RuntimeError::ParseError(
@@ -352,9 +348,7 @@ async fn handle_multipart(
                         e.to_string(),
                     )
                 })?;
-                let mkdir_path = mkdir_path.replace('\\', "/");
-                absolute_path.push(&mkdir_path);
-                user_given_path.push(&mkdir_path);
+                PathBuf::from(mkdir_path.replace('\\', "/"))
             }
             _ => {
                 return Err(RuntimeError::ParseError(
@@ -364,19 +358,23 @@ async fn handle_multipart(
             }
         };
 
-        // Disallow using `..` (parent) in mkdir path
-        if user_given_path
-            .components()
-            .any(|c| c == Component::ParentDir)
-        {
+        // Only relative paths within the upload directory are allowed.
+        if user_given_path.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        }) {
             return Err(RuntimeError::InvalidPathError(
-                "Cannot use '..' in mkdir path".to_string(),
+                "Cannot use an absolute path or '..' in mkdir path".to_string(),
             ));
         }
         // Hidden paths check
-        sanitize_path(&user_given_path, allow_hidden_paths).ok_or_else(|| {
-            RuntimeError::InvalidPathError("Cannot use hidden paths in mkdir path".to_string())
-        })?;
+        let sanitized_path =
+            sanitize_path(&user_given_path, allow_hidden_paths).ok_or_else(|| {
+                RuntimeError::InvalidPathError("Cannot use hidden paths in mkdir path".to_string())
+            })?;
+        let absolute_path = path.join(sanitized_path);
 
         // Ensure there are no illegal symlinks
         if !allow_symlinks {
