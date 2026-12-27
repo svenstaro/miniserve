@@ -114,7 +114,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn new(
+    pub(crate) fn new(
         name: String,
         entry_type: EntryType,
         link: String,

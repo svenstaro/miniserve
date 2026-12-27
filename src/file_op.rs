@@ -28,8 +28,10 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::RwLock;
 
 use crate::{
-    args::DuplicateFile, config::MiniserveConfig, errors::RuntimeError,
-    file_utils::contains_symlink, file_utils::sanitize_path,
+    args::DuplicateFile,
+    config::MiniserveConfig,
+    errors::RuntimeError,
+    file_utils::{contains_symlink, is_dir_allowed, sanitize_path},
 };
 
 enum FileHash {
@@ -463,11 +465,7 @@ pub async fn upload_file(
     })?;
 
     // Disallow paths outside of allowed directories
-    let upload_allowed = conf.allowed_upload_dir.is_empty()
-        || conf
-            .allowed_upload_dir
-            .iter()
-            .any(|s| upload_path.starts_with(s));
+    let upload_allowed = is_dir_allowed(&upload_path, &conf.allowed_upload_dir);
 
     if !upload_allowed {
         return Err(RuntimeError::UploadForbiddenError);
@@ -560,8 +558,7 @@ pub async fn rm_file(
     })?;
 
     // Disallow paths outside of allowed directories
-    let rm_allowed = conf.allowed_rm_dir.is_empty()
-        || conf.allowed_rm_dir.iter().any(|s| rm_path.starts_with(s));
+    let rm_allowed = is_dir_allowed(&rm_path, &conf.allowed_rm_dir);
 
     if !rm_allowed {
         return Err(RuntimeError::RmForbiddenError);
