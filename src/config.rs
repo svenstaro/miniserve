@@ -218,7 +218,14 @@ impl MiniserveConfig {
         };
 
         let route_prefix = match (args.route_prefix, args.random_route) {
-            (Some(prefix), _) => format!("/{}", prefix.trim_matches('/')),
+            (Some(prefix), _) => {
+                let trimmed = prefix.trim_matches('/');
+                if trimmed.is_empty() {
+                    "".to_owned()
+                } else {
+                    format!("/{trimmed}")
+                }
+            }
             (_, true) => format!("/{}", nanoid::nanoid!(6, &ROUTE_ALPHABET)),
             _ => "".to_owned(),
         };
@@ -395,4 +402,33 @@ fn validate_allowed_paths(paths: &[impl AsRef<Path>], allow_hidden: bool) -> Res
                 .ok_or(anyhow!("Illegal path {:?}", p.as_ref()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case("", "", "/__miniserve_internal/healthcheck")]
+    #[case("/", "", "/__miniserve_internal/healthcheck")]
+    #[case("///", "", "/__miniserve_internal/healthcheck")]
+    #[case("foobar", "/foobar", "/foobar/__miniserve_internal/healthcheck")]
+    #[case("/foobar/", "/foobar", "/foobar/__miniserve_internal/healthcheck")]
+    #[case("/foo/bar/", "/foo/bar", "/foo/bar/__miniserve_internal/healthcheck")]
+    fn normalizes_route_prefix_without_double_leading_slash(
+        #[case] input: &str,
+        #[case] expected_prefix: &str,
+        #[case] expected_healthcheck: &str,
+    ) {
+        let args = CliArgs::parse_from(["miniserve", "--route-prefix", input, "."]);
+        let config = MiniserveConfig::try_from_args(args).unwrap();
+
+        assert_eq!(config.route_prefix, expected_prefix);
+        assert_eq!(config.healthcheck_route, expected_healthcheck);
+        assert!(!config.api_route.starts_with("//"));
+        assert!(!config.favicon_route.starts_with("//"));
+        assert!(!config.css_route.starts_with("//"));
+    }
 }
