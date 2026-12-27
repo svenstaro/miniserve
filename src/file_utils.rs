@@ -1,3 +1,4 @@
+use percent_encoding::percent_decode_str;
 #[cfg(unix)]
 use rustix::{fs::Mode, process::umask};
 use std::{
@@ -32,6 +33,28 @@ pub fn sanitize_path(path: impl AsRef<Path>, traverse_hidden: bool) -> Option<Pa
     }
 
     Some(buf)
+}
+
+/// Checks whether `target_path` is inside any directory listed in `allowed_dirs`.
+///
+/// An empty `allowed_dirs` slice permits all paths. Matching uses path components
+/// so an allowed directory `"up"` matches `"up"` and `"up/sub"`, not `"uploads"`.
+pub fn is_dir_allowed(target_path: &Path, allowed_dirs: &[String]) -> bool {
+    allowed_dirs.is_empty() || allowed_dirs.iter().any(|dir| target_path.starts_with(dir))
+}
+
+/// Checks whether a percent-encoded listing directory path is inside `allowed_dirs`.
+pub fn is_encoded_dir_allowed(
+    encoded_dir: &str,
+    allowed_dirs: &[String],
+    allow_hidden: bool,
+) -> bool {
+    if allowed_dirs.is_empty() {
+        return true;
+    }
+    let decoded = percent_decode_str(encoded_dir).decode_utf8_lossy();
+    sanitize_path(decoded.as_ref(), allow_hidden)
+        .is_some_and(|dir| is_dir_allowed(&dir, allowed_dirs))
 }
 
 /// Checks if any segment of the path is a symlink.
@@ -91,5 +114,49 @@ mod tests {
     #[case("foo/.bar/foo")]
     fn test_sanitize_path_no_hidden_files(#[case] input: &str) {
         assert_eq!(sanitize_path(Path::new(input), false), None);
+    }
+
+    #[rstest]
+    #[case("up", &["up"], true)]
+    #[case("up/sub", &["up"], true)]
+    #[case("uploads", &["up"], false)]
+    #[case("uploads/sub", &["up"], false)]
+    #[case("", &["up"], false)]
+    #[case("anything", &[], true)]
+    #[case("a/b/c", &["a/b"], true)]
+    #[case("a/bc", &["a/b"], false)]
+    #[case("dir space", &["dir space"], true)]
+    #[case("dir space 2", &["dir space"], false)]
+    #[case("uploads", &[""], true)]
+    fn test_is_dir_allowed(#[case] target: &str, #[case] allowed: &[&str], #[case] expected: bool) {
+        let allowed_dirs: Vec<String> = allowed.iter().map(|s| (*s).to_string()).collect();
+        assert_eq!(is_dir_allowed(Path::new(target), &allowed_dirs), expected);
+    }
+
+    #[rstest]
+    #[case("/up", &["up"], false, true)]
+    #[case("/up/", &["up"], false, true)]
+    #[case("/up/sub", &["up"], false, true)]
+    #[case("/up%2Fsub", &["up"], false, true)]
+    #[case("/uploads", &["up"], false, false)]
+    #[case("/uploads/sub", &["up"], false, false)]
+    #[case("/up/../uploads", &["up"], false, false)]
+    #[case("/dir%20space", &["dir space"], false, true)]
+    #[case("/dir%20space%202", &["dir space"], false, false)]
+    #[case("/", &["up"], false, false)]
+    #[case("/", &[], false, true)]
+    #[case("/.hidden", &[".hidden"], false, false)]
+    #[case("/.hidden", &[".hidden"], true, true)]
+    fn test_is_encoded_dir_allowed(
+        #[case] encoded_dir: &str,
+        #[case] allowed: &[&str],
+        #[case] allow_hidden: bool,
+        #[case] expected: bool,
+    ) {
+        let allowed_dirs: Vec<String> = allowed.iter().map(|s| (*s).to_string()).collect();
+        assert_eq!(
+            is_encoded_dir_allowed(encoded_dir, &allowed_dirs, allow_hidden),
+            expected
+        );
     }
 }

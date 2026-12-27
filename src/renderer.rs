@@ -15,6 +15,7 @@ use strum::{Display, IntoEnumIterator};
 
 use crate::auth::CurrentUser;
 use crate::consts;
+use crate::file_utils::is_encoded_dir_allowed;
 use crate::listing::{
     Breadcrumb, Entry, ListingQueryParameters, SortingMethod, SortingOrder,
     percent_encode_sets::COMPONENT,
@@ -53,16 +54,9 @@ pub fn page(
 
     let title_path = breadcrumbs_to_path_string(breadcrumbs);
 
-    let upload_allowed = conf.allowed_upload_dir.is_empty()
-        || conf
-            .allowed_upload_dir
-            .iter()
-            .any(|x| encoded_dir.starts_with(&format!("/{x}")));
-    let rm_allowed = conf.allowed_rm_dir.is_empty()
-        || conf
-            .allowed_rm_dir
-            .iter()
-            .any(|x| encoded_dir.starts_with(&format!("/{x}")));
+    let upload_allowed =
+        is_encoded_dir_allowed(encoded_dir, &conf.allowed_upload_dir, conf.show_hidden);
+    let rm_allowed = is_encoded_dir_allowed(encoded_dir, &conf.allowed_rm_dir, conf.show_hidden);
 
     // OR with other conditions in the future if more actions are added
     let show_actions = conf.rm_enabled && rm_allowed;
@@ -1384,5 +1378,69 @@ mod tests {
             html_string,
             expected_action
         )
+    }
+
+    #[test]
+    fn test_page_respects_allowed_dir_boundaries_and_encoding() {
+        use crate::args::CliArgs;
+        use crate::listing::EntryType;
+        use clap::Parser;
+
+        let args = CliArgs::parse_from([
+            "miniserve",
+            "-u",
+            "up",
+            "-u",
+            "dir space",
+            "-R",
+            "up",
+            "-R",
+            "dir space",
+        ]);
+        let conf = MiniserveConfig::try_from_args(args).unwrap();
+        let entry = || {
+            Entry::new(
+                "file.txt".into(),
+                EntryType::File,
+                "/file.txt".into(),
+                None,
+                None,
+                None,
+            )
+        };
+
+        for (encoded_dir, expected_allowed) in [
+            ("/", false),
+            ("/up", true),
+            ("/up/sub", true),
+            ("/uploads", false),
+            ("/uploads/sub", false),
+            ("/dir%20space", true),
+            ("/dir%20space%202", false),
+        ] {
+            let html = page(
+                vec![entry()],
+                None,
+                &uri("http://127.0.0.1:8080/"),
+                encoded_dir == "/",
+                ListingQueryParameters::default(),
+                &[],
+                encoded_dir,
+                &conf,
+                None,
+            )
+            .into_string();
+
+            assert_eq!(
+                html.contains(r#"id="file_submit""#),
+                expected_allowed,
+                "upload form mismatch for {encoded_dir}"
+            );
+            assert_eq!(
+                html.contains(r#"class="rm_form""#),
+                expected_allowed,
+                "rm form mismatch for {encoded_dir}"
+            );
+        }
     }
 }
