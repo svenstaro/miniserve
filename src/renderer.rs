@@ -25,7 +25,7 @@ use crate::{MiniserveConfig, archive::ArchiveMethod};
 /// Renders the file listing
 pub fn page(
     entries: Vec<Entry>,
-    readme: Option<(String, String)>,
+    readme: Option<(String, Html)>,
     abs_uri: &Uri,
     is_root: bool,
     query_params: ListingQueryParameters,
@@ -201,8 +201,7 @@ pub fn page(
                         div id="readme" {
                             h3 id="readme-filename" { (readme.0) }
                             div id="readme-contents" {
-                                // TODO: This cannot be assumed to be already escaped.
-                                (Html::from_already_escaped(readme.1))
+                                (readme.1)
                             };
                         }
                     }
