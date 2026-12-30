@@ -9,7 +9,7 @@ use actix_web::{
 use bytesize::ByteSize;
 use clap::ValueEnum;
 use comrak::{Options as ComrakOptions, markdown_to_html};
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use percent_encoding::{percent_decode_str, utf8_percent_encode};
 use regex::Regex;
 use serde::Deserialize;
@@ -257,7 +257,7 @@ pub fn directory_listing(
         }
     };
     let mut entries: Vec<Entry> = Vec::new();
-    let mut readme: Option<(String, Markup)> = None;
+    let mut readme: Option<(String, Html)> = None;
     let readme_rx: Regex = Regex::new("^readme([.](md|txt))?$").unwrap();
 
     for entry in dir.path.read_dir()? {
@@ -342,7 +342,7 @@ pub fn directory_listing(
                                 options.extension.autolink = true;
                                 options.extension.tasklist = true;
 
-                                PreEscaped(markdown_to_html(
+                                Html::from_already_escaped(markdown_to_html(
                                     &std::fs::read_to_string(entry.path())?,
                                     &options,
                                 ))
