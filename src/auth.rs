@@ -1,6 +1,7 @@
 use actix_web::{HttpMessage, dev::ServiceRequest, web};
 use actix_web_httpauth::extractors::basic::BasicAuth;
 use sha2::{Digest, Sha256, Sha512};
+use subtle::ConstantTimeEq;
 
 use crate::errors::RuntimeError;
 
@@ -47,7 +48,10 @@ pub fn match_auth(basic_auth: &BasicAuthParams, required_auth: &[RequiredAuth]) 
 /// Return `true` if `basic_auth_pwd` meets `required_auth_pwd`'s requirement
 pub fn compare_password(basic_auth_pwd: &str, required_auth_pwd: &RequiredAuthPassword) -> bool {
     match &required_auth_pwd {
-        RequiredAuthPassword::Plain(required_password) => *basic_auth_pwd == *required_password,
+        RequiredAuthPassword::Plain(required_password) => {
+            // Slice ct_eq compares all bytes for equal lengths, but does not hide length.
+            bool::from(basic_auth_pwd.as_bytes().ct_eq(required_password.as_bytes()))
+        }
         RequiredAuthPassword::Sha256(password_hash) => {
             compare_hash::<Sha256>(basic_auth_pwd, password_hash)
         }
@@ -59,7 +63,7 @@ pub fn compare_password(basic_auth_pwd: &str, required_auth_pwd: &RequiredAuthPa
 
 /// Return `true` if hashing of `password` by `T` algorithm equals to `hash`
 pub fn compare_hash<T: Digest>(password: &str, hash: &[u8]) -> bool {
-    get_hash::<T>(password) == hash
+    bool::from(get_hash::<T>(password).as_slice().ct_eq(hash))
 }
 
 /// Get hash of a `text`
@@ -138,33 +142,56 @@ mod tests {
         }
     }
 
-    #[rstest(
-        should_pass, param_username, param_password, required_username, required_password, encrypt,
-        case(true, "obi", "hello there", "obi", "hello there", "plain"),
-        case(false, "obi", "hello there", "obi", "hi!", "plain"),
-        case(true, "obi", "hello there", "obi", "hello there", "sha256"),
-        case(false, "obi", "hello there", "obi", "hi!", "sha256"),
-        case(true, "obi", "hello there", "obi", "hello there", "sha512"),
-        case(false, "obi", "hello there", "obi", "hi!", "sha512")
-    )]
+    #[rstest]
+    #[case(true, "hello there", "hello there")]
+    #[case(false, "hello there", "hi!")]
+    #[case(false, "Hello there", "hello there")]
+    #[case(false, "hello therE", "hello there")]
+    #[case(false, "hello ther", "hello there")]
+    #[case(false, "hello there!", "hello there")]
+    #[case(true, "", "")]
+    #[case(false, "", "x")]
+    #[case(false, "x", "")]
+    #[case(true, "café", "café")]
+    #[case(false, "café", "cafè")]
     fn test_single_auth(
-        should_pass: bool,
-        param_username: &str,
-        param_password: &str,
-        required_username: &str,
-        required_password: &str,
-        encrypt: &str,
+        #[case] should_pass: bool,
+        #[case] param_password: &str,
+        #[case] required_password: &str,
+        #[values("plain", "sha256", "sha512")] encrypt: &str,
     ) {
         assert_eq!(
             match_auth(
                 &BasicAuthParams {
-                    username: param_username.to_owned(),
+                    username: "obi".to_owned(),
                     password: param_password.to_owned(),
                 },
-                &[create_required_auth(required_username, required_password, encrypt)],
+                &[create_required_auth("obi", required_password, encrypt)],
             ),
             should_pass,
         )
+    }
+
+    #[rstest]
+    #[case(get_hash::<Sha256>("abc"), RequiredAuthPassword::Sha256)]
+    #[case(get_hash::<Sha512>("abc"), RequiredAuthPassword::Sha512)]
+    fn test_compare_password_digest(
+        #[case] hash: Vec<u8>,
+        #[case] wrap: fn(Vec<u8>) -> RequiredAuthPassword,
+    ) {
+        assert!(compare_password("abc", &wrap(hash.clone())));
+        for index in [0, hash.len() - 1] {
+            let mut changed = hash.clone();
+            changed[index] ^= 1;
+            assert!(!compare_password("abc", &wrap(changed)));
+        }
+
+        assert!(!compare_password("abc", &wrap(Vec::new())));
+        for len in [hash.len() - 1, hash.len() + 1] {
+            let mut resized = hash.clone();
+            resized.resize(len, 0);
+            assert!(!compare_password("abc", &wrap(resized)));
+        }
     }
 
     /// Helper function that creates a sample of multiple accounts
@@ -225,6 +252,7 @@ mod tests {
         case("usr3", "pwd2"),
         case("usr4", "pwd1"),
         case("usr5", "pwd0"),
+        case("usr5", "pwdX"),
     )]
     fn test_multiple_auth_wrong_password(
         account_sample: Vec<RequiredAuth>,
@@ -238,5 +266,20 @@ mod tests {
             },
             &account_sample,
         ), false);
+    }
+
+    #[rstest]
+    #[case("second", true)]
+    #[case("seconD", false)]
+    fn test_multiple_auth_same_username(#[case] password: &str, #[case] expected: bool) {
+        let accounts = [
+            create_required_auth("obi", "first", "plain"),
+            create_required_auth("obi", "second", "sha256"),
+        ];
+        let credentials = BasicAuthParams {
+            username: "obi".to_owned(),
+            password: password.to_owned(),
+        };
+        assert_eq!(match_auth(&credentials, &accounts), expected);
     }
 }
