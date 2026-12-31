@@ -9,7 +9,7 @@ use fast_qr::{
     convert::{Builder, svg::SvgBuilder},
     qr::QRCodeError,
 };
-use maud::{DOCTYPE, Markup, PreEscaped, html};
+use maud::{DOCTYPE, Html, html};
 use percent_encoding::utf8_percent_encode;
 use strum::{Display, IntoEnumIterator};
 
@@ -33,7 +33,7 @@ pub fn page(
     encoded_dir: &str,
     conf: &MiniserveConfig,
     current_user: Option<&CurrentUser>,
-) -> Markup {
+) -> Html {
     let (sort_method, sort_order, search) = (
         query_params.sort,
         query_params.order,
@@ -201,7 +201,8 @@ pub fn page(
                         div id="readme" {
                             h3 id="readme-filename" { (readme.0) }
                             div id="readme-contents" {
-                                (PreEscaped (readme.1))
+                                // TODO: This cannot be assumed to be already escaped.
+                                (Html::from_already_escaped(readme.1))
                             };
                         }
                     }
@@ -264,7 +265,7 @@ pub fn raw(
     search: Option<&str>,
     is_root: bool,
     conf: &MiniserveConfig,
-) -> Markup {
+) -> Html {
     html! {
         (DOCTYPE)
         html {
@@ -298,13 +299,14 @@ pub fn raw(
 }
 
 /// Renders the QR code SVG
-fn qr_code_svg(url: &Uri, margin: usize) -> Result<String, QRCodeError> {
+fn qr_code_svg(url: &Uri, margin: usize) -> Result<Html, QRCodeError> {
     let qr = QRBuilder::new(url.to_string())
         .ecl(consts::QR_EC_LEVEL)
         .build()?;
     let svg = SvgBuilder::default().margin(margin).to_str(&qr);
 
-    Ok(svg)
+    // XSS-SAFETY: The QR code library is guaranteed to generate valid SVG.
+    Ok(Html::from_already_escaped(svg))
 }
 
 /// Build a path string from a list of breadcrumbs.
@@ -317,7 +319,7 @@ fn breadcrumbs_to_path_string(breadcrumbs: &[Breadcrumb]) -> String {
 }
 
 // Partial: version footer
-fn version_footer() -> Markup {
+fn version_footer() -> Html {
     html! {
        div.version {
             a href="https://github.com/svenstaro/miniserve" {
@@ -333,7 +335,7 @@ fn wget_footer(
     root_dir_name: Option<&str>,
     current_user: Option<&str>,
     file_external_url: Option<&str>,
-) -> Markup {
+) -> Html {
     fn escape_apostrophes(x: &str) -> String {
         x.replace('\'', "'\"'\"'")
     }
@@ -442,16 +444,16 @@ impl ThemeSlug {
 }
 
 /// Partial: qr code spoiler
-fn qr_spoiler(show_qrcode: bool, content: &Uri) -> Markup {
+fn qr_spoiler(show_qrcode: bool, content: &Uri) -> Html {
     html! {
         @if show_qrcode {
             div {
                 p {
                     "QR code"
                 }
-                div.qrcode #qrcode title=(PreEscaped(content.to_string())) {
+                div.qrcode #qrcode title=(content) {
                     @match qr_code_svg(content, consts::SVG_QR_MARGIN) {
-                        Ok(svg) => (PreEscaped(svg)),
+                        Ok(svg) => (svg),
                         Err(err) => (format!("QR generation error: {err:?}")),
                     }
                 }
@@ -461,7 +463,7 @@ fn qr_spoiler(show_qrcode: bool, content: &Uri) -> Markup {
 }
 
 /// Partial: color scheme selector
-fn color_scheme_selector(hide_theme_selector: bool) -> Markup {
+fn color_scheme_selector(hide_theme_selector: bool) -> Html {
     html! {
         @if !hide_theme_selector {
             div {
@@ -481,7 +483,7 @@ fn color_scheme_selector(hide_theme_selector: bool) -> Markup {
 }
 
 // /// Partial: color scheme link
-fn color_scheme_link(color_scheme: &(&str, &str)) -> Markup {
+fn color_scheme_link(color_scheme: &(&str, &str)) -> Html {
     let title = format!("Switch to {} theme", color_scheme.0);
 
     html! {
@@ -496,7 +498,7 @@ fn archive_button(
     archive_method: ArchiveMethod,
     sort_method: Option<SortingMethod>,
     sort_order: Option<SortingOrder>,
-) -> Markup {
+) -> Html {
     let link = if sort_method.is_none() && sort_order.is_none() {
         format!("?download={archive_method}")
     } else {
@@ -568,7 +570,7 @@ fn sortable_title(
     sort_method: Option<SortingMethod>,
     sort_order: Option<SortingOrder>,
     search: Option<&str>,
-) -> Markup {
+) -> Html {
     let mut query_items = Vec::new();
     let mut help = format!("Sort by {name} in ascending order");
     let mut chevron = chevron_down();
@@ -610,7 +612,7 @@ fn sortable_title(
 }
 
 /// Partial: rm form
-fn rm_form(rm_route: &str, encoded_path: &str, prefix: &str) -> Markup {
+fn rm_form(rm_route: &str, encoded_path: &str, prefix: &str) -> Html {
     let stripped_path = encoded_path.strip_prefix(prefix).unwrap_or(encoded_path);
     let rm_action = format!("{rm_route}?path={stripped_path}");
 
@@ -638,7 +640,7 @@ fn entry_row(
     show_exact_bytes: bool,
     actions_conf: Option<ActionsConf>,
     route_prefix: &str,
-) -> Markup {
+) -> Html {
     html! {
         @let entry_type = entry.entry_type.clone();
         tr .{ "entry-type-" (entry_type) } {
@@ -721,7 +723,7 @@ fn entry_row(
 }
 
 /// Partial: up arrow
-fn arrow_up() -> Markup {
+fn arrow_up() -> Html {
     html! {
         svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="22" height="22"
             fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"
@@ -732,18 +734,18 @@ fn arrow_up() -> Markup {
 }
 
 /// Partial: chevron left
-fn chevron_left() -> Markup {
-    PreEscaped("◂".to_string())
+fn chevron_left() -> Html {
+    html! { "◂" }
 }
 
 /// Partial: chevron up
-fn chevron_up() -> Markup {
-    PreEscaped("▴".to_string())
+fn chevron_up() -> Html {
+    html! { "▴" }
 }
 
 /// Partial: chevron up
-fn chevron_down() -> Markup {
-    PreEscaped("▾".to_string())
+fn chevron_down() -> Html {
+    html! { "▾" }
 }
 
 /// Partial: page header
@@ -754,7 +756,7 @@ fn page_header(
     api_route: &str,
     favicon_route: &str,
     css_route: &str,
-) -> Markup {
+) -> Html {
     html! {
         head {
             meta charset="utf-8";
@@ -768,7 +770,7 @@ fn page_header(
             title { (title) }
 
             script {
-                (PreEscaped(r#"
+                (Html::from_already_escaped_const(r#"
                     // updates the color scheme by setting the theme data attribute
                     // on body and saving the new theme to local storage
                     function updateColorScheme(name) {
@@ -810,7 +812,7 @@ fn page_header(
 
             script {
                 (format!("const API_ROUTE = '{api_route}';"))
-                (PreEscaped(r#"
+                (Html::from_already_escaped_const(r#"
                     let dirSizeCache = {};
 
                     // Query the directory size from the miniserve API
@@ -854,7 +856,7 @@ fn page_header(
             @if file_upload {
                 script {
                     (format!("const CONCURRENCY = {web_file_concurrency};"))
-                    (PreEscaped(r#"
+                    (Html::from_already_escaped_const(r#"
                     window.onload = function() {
                         // Constants
                         const UPLOADING = 'uploading', PENDING = 'pending', COMPLETE = 'complete', CANCELLED = 'cancelled', FAILED = 'failed'
@@ -1246,7 +1248,7 @@ pub fn render_error(
     error_code: StatusCode,
     conf: &MiniserveConfig,
     return_address: &str,
-) -> Markup {
+) -> Html {
     html! {
         (DOCTYPE)
         html {
@@ -1373,12 +1375,13 @@ mod tests {
         let encoded_path = "/prefix/some/path/file.txt";
 
         let html = rm_form(rm_route, encoded_path, prefix);
+        let html_string = html.into_string();
         let expected_action = r#"action="/rm?path=/some/path/file.txt""#;
 
         assert!(
-            html.0.contains(expected_action),
+            html_string.contains(expected_action),
             "Actual HTML: {}\nExpected to contain: {}",
-            html.0,
+            html_string,
             expected_action
         )
     }
