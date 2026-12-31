@@ -1,5 +1,6 @@
 use std::io::Cursor;
 
+use assert_fs::fixture::{ChildPath, SymlinkToDir};
 use libflate::gzip::Decoder;
 use reqwest::{StatusCode, blocking::Client};
 use rstest::rstest;
@@ -9,7 +10,8 @@ use zip::ZipArchive;
 mod fixtures;
 
 use crate::fixtures::{
-    BROKEN_SYMLINK, DEEPLY_NESTED_FILE, Error, FILES, TestServer, reqwest_client, server,
+    BROKEN_SYMLINK, DEEPLY_NESTED_FILE, DIRECTORY_SYMLINK, Error, FILE_SYMLINK, FILES, TestServer,
+    reqwest_client, server,
 };
 
 enum ArchiveKind {
@@ -268,6 +270,69 @@ fn archives_skip_broken_symlinks(
         !names.iter().any(|name| name.ends_with(BROKEN_SYMLINK)),
         "broken symlink is present in {names:?}"
     );
+
+    Ok(())
+}
+
+/// Symlinks that lead back to a directory they are in are left out of the archive. Following two of
+/// them would double the size of the archive at every level.
+#[rstest]
+#[case::tar_gz(ArchiveKind::TarGz)]
+#[case::tar(ArchiveKind::Tar)]
+#[case::zip(ArchiveKind::Zip)]
+fn archives_skip_symlink_loops(
+    #[case] kind: ArchiveKind,
+    #[with(&[ArchiveKind::TarGz.server_option(), ArchiveKind::Tar.server_option(), ArchiveKind::Zip.server_option()])]
+    server: TestServer,
+    reqwest_client: Client,
+) -> Result<(), Error> {
+    let some_dir = server.path().join("someDir");
+    for (link, target) in [
+        ("loop_to_root", server.path()),
+        ("loop_to_self", some_dir.as_path()),
+    ] {
+        ChildPath::new(some_dir.join(link)).symlink_to_dir(target)?;
+    }
+
+    let (status_code, bytes) = download_archive(&reqwest_client, &server, &kind)?;
+    assert_eq!(status_code, StatusCode::OK);
+
+    let names = archive_entry_names(&kind, bytes)?;
+
+    assert!(
+        !names.iter().any(|name| name.contains("loop_to_")),
+        "symlink loop is present in {names:?}"
+    );
+    for file in ["someDir/alpha", DEEPLY_NESTED_FILE] {
+        assert_eq!(
+            names.iter().filter(|name| name.ends_with(file)).count(),
+            1,
+            "'{file}' is not in {names:?} exactly once"
+        );
+    }
+
+    Ok(())
+}
+
+/// With `--no-symlinks`, nothing behind a symlink ends up in a ZIP archive.
+#[rstest]
+fn zip_archives_respect_no_symlinks(
+    #[with(&["--enable-zip", "--no-symlinks"])] server: TestServer,
+    reqwest_client: Client,
+) -> Result<(), Error> {
+    let kind = ArchiveKind::Zip;
+    let (status_code, bytes) = download_archive(&reqwest_client, &server, &kind)?;
+    assert_eq!(status_code, StatusCode::OK);
+
+    let names = archive_entry_names(&kind, bytes)?;
+
+    assert!(names.iter().any(|name| name.ends_with(FILES[0])));
+    for symlink in [FILE_SYMLINK, DIRECTORY_SYMLINK, BROKEN_SYMLINK] {
+        assert!(
+            !names.iter().any(|name| name.contains(symlink)),
+            "'{symlink}' is present in {names:?}"
+        );
+    }
 
     Ok(())
 }
