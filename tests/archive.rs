@@ -1,5 +1,7 @@
 use std::io::Cursor;
 
+use assert_fs::fixture::{ChildPath, SymlinkToDir};
+use libflate::gzip::Decoder;
 use reqwest::{StatusCode, blocking::Client};
 use rstest::rstest;
 use select::{document::Document, predicate::Text};
@@ -7,7 +9,10 @@ use zip::ZipArchive;
 
 mod fixtures;
 
-use crate::fixtures::{Error, TestServer, reqwest_client, server};
+use crate::fixtures::{
+    BROKEN_SYMLINK, DEEPLY_NESTED_FILE, DIRECTORY_SYMLINK, Error, FILE_SYMLINK, FILES, TestServer,
+    reqwest_client, server,
+};
 
 enum ArchiveKind {
     TarGz,
@@ -52,16 +57,50 @@ fn fetch_index_document(
     Ok(Document::from_read(resp)?)
 }
 
+fn download_archive(
+    reqwest_client: &Client,
+    server: &TestServer,
+    kind: &ArchiveKind,
+) -> Result<(StatusCode, Vec<u8>), Error> {
+    let resp = reqwest_client
+        .get(server.url().join(kind.download_param())?)
+        .send()?;
+
+    Ok((resp.status(), resp.bytes()?.to_vec()))
+}
+
 fn download_archive_bytes(
     reqwest_client: &Client,
     server: &TestServer,
     kind: ArchiveKind,
 ) -> Result<(StatusCode, usize), Error> {
-    let resp = reqwest_client
-        .get(server.url().join(kind.download_param())?)
-        .send()?;
+    let (status, bytes) = download_archive(reqwest_client, server, &kind)?;
 
-    Ok((resp.status(), resp.bytes()?.len()))
+    Ok((status, bytes.len()))
+}
+
+/// Read the names of all the entries in an archive, failing if the archive is not valid.
+fn archive_entry_names(kind: &ArchiveKind, bytes: Vec<u8>) -> Result<Vec<String>, Error> {
+    fn tar_entry_names(reader: impl std::io::Read) -> Result<Vec<String>, Error> {
+        let mut names = vec![];
+        for entry in tar::Archive::new(reader).entries()? {
+            names.push(entry?.path()?.to_string_lossy().into_owned());
+        }
+        Ok(names)
+    }
+
+    match kind {
+        ArchiveKind::TarGz => tar_entry_names(Decoder::new(Cursor::new(bytes))?),
+        ArchiveKind::Tar => tar_entry_names(Cursor::new(bytes)),
+        ArchiveKind::Zip => {
+            let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+            let mut names = vec![];
+            for i in 0..archive.len() {
+                names.push(archive.by_index(i)?.name()?.to_string());
+            }
+            Ok(names)
+        }
+    }
 }
 
 fn assert_link_presence(document: &Document, present: &[&str], absent: &[&str]) {
@@ -204,34 +243,95 @@ fn archives_links_and_downloads(
     Ok(())
 }
 
-enum ExpectedLen {
-    /// Exact byte length expected.
-    Exact(usize),
-    /// Minimum byte length expected.
-    Min(usize),
-}
-
-/// Broken symlinks (from [`fixtures::BROKEN_SYMLINK`]) yield different archive behaviors:
-/// - tar_gz: a file with only partial header fields. See "rfc1952 § 2.3.1. Member header and trailer".
-/// - tar: a tarball containing a subset of files.
-/// - zip: an empty file.
+/// Broken symlinks (from [`fixtures::BROKEN_SYMLINK`]) are left out of the archive, which is
+/// otherwise complete and valid.
 #[rstest]
-#[case::tar_gz(ArchiveKind::TarGz, ExpectedLen::Exact(10))]
-#[case::tar(ArchiveKind::Tar, ExpectedLen::Min(512 + 512 + 2 * 512))]
-#[case::zip(ArchiveKind::Zip, ExpectedLen::Exact(0))]
-fn archive_behave_differently_with_broken_symlinks(
+#[case::tar_gz(ArchiveKind::TarGz)]
+#[case::tar(ArchiveKind::Tar)]
+#[case::zip(ArchiveKind::Zip)]
+fn archives_skip_broken_symlinks(
     #[case] kind: ArchiveKind,
-    #[case] expected: ExpectedLen,
     #[with(&[ArchiveKind::TarGz.server_option(), ArchiveKind::Tar.server_option(), ArchiveKind::Zip.server_option()])]
     server: TestServer,
     reqwest_client: Client,
 ) -> Result<(), Error> {
-    let (status_code, byte_len) = download_archive_bytes(&reqwest_client, &server, kind)?;
+    let (status_code, bytes) = download_archive(&reqwest_client, &server, &kind)?;
     assert_eq!(status_code, StatusCode::OK);
 
-    match expected {
-        ExpectedLen::Exact(len) => assert_eq!(byte_len, len),
-        ExpectedLen::Min(len) => assert!(byte_len >= len),
+    let names = archive_entry_names(&kind, bytes)?;
+
+    for file in FILES.iter().copied().chain([DEEPLY_NESTED_FILE]) {
+        assert!(
+            names.iter().any(|name| name.ends_with(file)),
+            "'{file}' is missing from {names:?}"
+        );
+    }
+    assert!(
+        !names.iter().any(|name| name.ends_with(BROKEN_SYMLINK)),
+        "broken symlink is present in {names:?}"
+    );
+
+    Ok(())
+}
+
+/// Symlinks that lead back to a directory they are in are left out of the archive. Following two of
+/// them would double the size of the archive at every level.
+#[rstest]
+#[case::tar_gz(ArchiveKind::TarGz)]
+#[case::tar(ArchiveKind::Tar)]
+#[case::zip(ArchiveKind::Zip)]
+fn archives_skip_symlink_loops(
+    #[case] kind: ArchiveKind,
+    #[with(&[ArchiveKind::TarGz.server_option(), ArchiveKind::Tar.server_option(), ArchiveKind::Zip.server_option()])]
+    server: TestServer,
+    reqwest_client: Client,
+) -> Result<(), Error> {
+    let some_dir = server.path().join("someDir");
+    for (link, target) in [
+        ("loop_to_root", server.path()),
+        ("loop_to_self", some_dir.as_path()),
+    ] {
+        ChildPath::new(some_dir.join(link)).symlink_to_dir(target)?;
+    }
+
+    let (status_code, bytes) = download_archive(&reqwest_client, &server, &kind)?;
+    assert_eq!(status_code, StatusCode::OK);
+
+    let names = archive_entry_names(&kind, bytes)?;
+
+    assert!(
+        !names.iter().any(|name| name.contains("loop_to_")),
+        "symlink loop is present in {names:?}"
+    );
+    for file in ["someDir/alpha", DEEPLY_NESTED_FILE] {
+        assert_eq!(
+            names.iter().filter(|name| name.ends_with(file)).count(),
+            1,
+            "'{file}' is not in {names:?} exactly once"
+        );
+    }
+
+    Ok(())
+}
+
+/// With `--no-symlinks`, nothing behind a symlink ends up in a ZIP archive.
+#[rstest]
+fn zip_archives_respect_no_symlinks(
+    #[with(&["--enable-zip", "--no-symlinks"])] server: TestServer,
+    reqwest_client: Client,
+) -> Result<(), Error> {
+    let kind = ArchiveKind::Zip;
+    let (status_code, bytes) = download_archive(&reqwest_client, &server, &kind)?;
+    assert_eq!(status_code, StatusCode::OK);
+
+    let names = archive_entry_names(&kind, bytes)?;
+
+    assert!(names.iter().any(|name| name.ends_with(FILES[0])));
+    for symlink in [FILE_SYMLINK, DIRECTORY_SYMLINK, BROKEN_SYMLINK] {
+        assert!(
+            !names.iter().any(|name| name.contains(symlink)),
+            "'{symlink}' is present in {names:?}"
+        );
     }
 
     Ok(())
